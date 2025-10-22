@@ -1,0 +1,177 @@
+# Example configuration for k8s-audit-alerts with OpenSearch backend
+# Suitable for Kilroy clusters or any cluster using OpenSearch for logging
+
+global:
+  clusterName: "my-cluster"  # Replace with your cluster name
+
+# Enable audit policy creation (for self-managed clusters)
+# For managed clusters (AKS/EKS/GKE), set to false and configure audit logging via cloud provider
+auditPolicy:
+  enabled: true
+  logMaxAge: 30         # Keep logs for 30 days
+  logMaxBackup: 10      # Keep max 10 backup files
+  logMaxSize: 100       # Rotate at 100MB
+
+# Configure OpenSearch as the log backend
+logBackend:
+  backend: "opensearch"
+  
+  # Disable Loki
+  loki:
+    enabled: false
+  
+  # Enable OpenSearch
+  opensearch:
+    enabled: true
+    # OpenSearch service endpoint (adjust namespace if different)
+    host: "opensearch-cluster-master.logging.svc.cluster.local"
+    port: 9200
+    # Index name for audit logs
+    index: "k8s-audit"
+    # OpenSearch username (usually admin)
+    username: "admin"
+    # Password is read from Kubernetes secret (created separately)
+    passwordSecretName: "opensearch-audit-credentials"
+    passwordSecretKey: "password"
+
+# OpenSearch Exporter for Prometheus Alerting
+# Converts OpenSearch queries into Prometheus metrics for alerting
+opensearchExporter:
+  enabled: true
+  image:
+    repository: justwatchcom/elasticsearch_exporter
+    tag: "1.5.0"
+    pullPolicy: IfNotPresent
+  
+  replicas: 1
+  
+  resources:
+    limits:
+      memory: 256Mi
+      cpu: 200m
+    requests:
+      memory: 128Mi
+      cpu: 50m
+  
+  scrapeInterval: 30s
+  scrapeTimeout: 10s
+  queryTimeRange: "5m"  # How far back to query OpenSearch logs
+
+# Alert Configuration
+alerts:
+  enabled: true
+  namespace: "monitoring"  # Where PrometheusRule will be created
+  
+  # Individual alert toggles
+  manualChangeAlert:
+    enabled: true
+    severity: "warning"
+  
+  highRateAlert:
+    enabled: true
+    threshold: 5          # Alert if >5 manual changes/sec
+    duration: "5m"        # Sustained for 5 minutes
+    severity: "warning"
+  
+  serviceAlert:
+    enabled: true
+    severity: "critical"
+  
+  deletionAlert:
+    enabled: true
+    severity: "critical"
+  
+  rbacAlert:
+    enabled: true
+    severity: "high"
+  
+  secretAlert:
+    enabled: true
+    severity: "high"
+  
+  shipperDownAlert:
+    enabled: true
+    duration: "5m"
+    severity: "critical"
+  
+  # Thresholds
+  thresholds:
+    manualChangesRate: 5
+    criticalResourceAlert: true
+  
+  # Resources to monitor
+  criticalResources:
+    - Services
+    - Deployments
+    - StatefulSets
+    - DaemonSets
+    - ConfigMaps
+    - Secrets
+    - Ingresses
+    - PersistentVolumeClaims
+  
+  # Namespaces to exclude from alerting
+  excludedNamespaces:
+    - kube-system
+    - kube-public
+    - kube-node-lease
+    - monitoring
+    - logging
+  
+  # Users to exclude from alerting (system accounts)
+  excludedUsers:
+    - "system:serviceaccount:kube-system:*"
+    - "system:serviceaccount:argocd:*"
+    - "system:node:*"
+    - "system:kube-scheduler"
+    - "system:kube-controller-manager"
+
+# Fluent Bit Configuration
+fluentBit:
+  enabled: true
+  
+  image:
+    repository: fluent/fluent-bit
+    tag: 3.2.0
+    pullPolicy: IfNotPresent
+  
+  resources:
+    limits:
+      memory: 256Mi
+      cpu: 200m
+    requests:
+      memory: 128Mi
+      cpu: 50m
+  
+  # Audit log location (standard for most Kubernetes distributions)
+  auditLogPath: "/var/log/kubernetes/audit"
+  auditLogFile: "audit.log"
+  
+  # Node selector to run only on control plane nodes
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  
+  # Tolerations for control plane taints
+  tolerations:
+    - key: "node-role.kubernetes.io/control-plane"
+      operator: "Exists"
+      effect: "NoSchedule"
+    - key: "node-role.kubernetes.io/master"
+      operator: "Exists"
+      effect: "NoSchedule"
+
+# Prometheus ServiceMonitor
+serviceMonitor:
+  enabled: true
+  namespace: "monitoring"
+  interval: 30s
+  scrapeTimeout: 10s
+
+# Service for Fluent Bit metrics
+service:
+  enabled: true
+  type: ClusterIP
+  port: 2020
+
+# Network Policies (optional)
+networkpolicies: false

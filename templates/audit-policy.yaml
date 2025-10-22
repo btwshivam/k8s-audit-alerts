@@ -1,0 +1,109 @@
+{{- if .Values.auditPolicy.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8s-audit-policy
+  namespace: kube-system
+  labels:
+    app: k8s-audit-alerts
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+data:
+  audit-policy.yaml: |
+    apiVersion: audit.k8s.io/v1
+    kind: Policy
+    # Don't generate audit events for all requests in RequestReceived stage.
+    omitStages:
+      - "RequestReceived"
+    rules:
+      - level: RequestResponse
+        verbs: ["create", "update", "patch", "delete"]
+        resources:
+        {{- range .Values.alerts.criticalResources }}
+          - group: ""
+            resources: ["{{ lower . }}"]
+        {{- end }}
+          - group: "apps"
+            resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+          - group: "batch"
+            resources: ["jobs", "cronjobs"]
+          - group: "networking.k8s.io"
+            resources: ["ingresses", "networkpolicies"]
+          - group: "rbac.authorization.k8s.io"
+            resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+        omitStages:
+          - "RequestReceived"
+      
+      - level: RequestResponse
+        verbs: ["create", "update", "patch", "delete"]
+        resources:
+          - group: ""
+            resources: ["pods"]
+        omitStages:
+          - "RequestReceived"
+      
+      - level: RequestResponse
+        verbs: ["create", "update", "patch", "delete"]
+        resources:
+          - group: ""
+            resources: ["services", "endpoints"]
+        omitStages:
+          - "RequestReceived"
+      
+      # Log namespace lifecycle at RequestResponse level
+      - level: RequestResponse
+        verbs: ["create", "delete"]
+        resources:
+          - group: ""
+            resources: ["namespaces"]
+      
+      # Log custom resources
+      - level: RequestResponse
+        verbs: ["create", "update", "patch", "delete"]
+        resources:
+          - group: "*.k8s.io"
+          - group: "*.io"
+          - group: "argoproj.io"
+      
+      # Log all changes to PersistentVolumes and PersistentVolumeClaims
+      - level: RequestResponse
+        verbs: ["create", "update", "patch", "delete"]
+        resources:
+          - group: ""
+            resources: ["persistentvolumes", "persistentvolumeclaims"]
+      
+      # Catch-all rule to log all other resource changes at Metadata level
+      - level: Metadata
+        verbs: ["create", "update", "patch", "delete"]
+        omitStages:
+          - "RequestReceived"
+      
+      # Don't log read-only operations on these resources
+      - level: None
+        verbs: ["get", "list", "watch"]
+        resources:
+          - group: ""
+            resources: ["events", "nodes", "nodes/status"]
+      
+      # Don't log health check endpoints
+      - level: None
+        users: ["system:kube-proxy"]
+        verbs: ["watch"]
+        resources:
+          - group: ""
+            resources: ["endpoints", "services", "services/status"]
+      
+      # Don't log authenticated requests to certain non-resource URLs
+      - level: None
+        userGroups: ["system:authenticated"]
+        nonResourceURLs:
+          - "/api*" # Wildcard for all API versions
+          - "/version"
+          - "/healthz"
+          - "/readyz"
+          - "/livez"
+      
+      # Default rule - log everything else at Metadata level
+      - level: Metadata
+        omitStages:
+          - "RequestReceived"
+{{- end }}

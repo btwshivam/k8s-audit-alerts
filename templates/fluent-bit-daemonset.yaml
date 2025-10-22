@@ -1,0 +1,93 @@
+{{- if .Values.fluentBit.enabled }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: k8s-audit-fluent-bit
+  namespace: kube-system
+  labels:
+    app: k8s-audit-fluent-bit
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: k8s-audit-fluent-bit
+  template:
+    metadata:
+      labels:
+        app: k8s-audit-fluent-bit
+        {{- include "k8s-audit-alerts.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: k8s-audit-fluent-bit
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+      containers:
+      - name: fluent-bit
+        image: "{{ .Values.fluentBit.image.repository }}:{{ .Values.fluentBit.image.tag }}"
+        imagePullPolicy: {{ .Values.fluentBit.image.pullPolicy }}
+        env:
+        {{- if and (eq .Values.logBackend.backend "opensearch") .Values.logBackend.opensearch.enabled }}
+        - name: OPENSEARCH_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.logBackend.opensearch.passwordSecretName }}
+              key: {{ .Values.logBackend.opensearch.passwordSecretKey }}
+        {{- end }}
+        ports:
+        - name: http
+          containerPort: 2020
+          protocol: TCP
+        livenessProbe:
+          httpGet:
+            path: /api/v1/health
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /api/v1/health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        resources:
+          {{- toYaml .Values.fluentBit.resources | nindent 10 }}
+        volumeMounts:
+        - name: config
+          mountPath: /fluent-bit/etc/
+        - name: scripts
+          mountPath: /fluent-bit/scripts/
+        - name: audit-logs
+          mountPath: {{ .Values.fluentBit.auditLogDir }}
+          readOnly: true
+        - name: flb-db
+          mountPath: /var/log
+      volumes:
+      - name: config
+        configMap:
+          name: k8s-audit-fluent-bit-config
+          items:
+          - key: fluent-bit.conf
+            path: fluent-bit.conf
+          - key: parsers.conf
+            path: parsers.conf
+      - name: scripts
+        configMap:
+          name: k8s-audit-fluent-bit-config
+          items:
+          - key: audit-enrichment.lua
+            path: audit-enrichment.lua
+      - name: audit-logs
+        hostPath:
+          path: {{ .Values.fluentBit.auditLogDir }}
+          type: DirectoryOrCreate
+      - name: flb-db
+        hostPath:
+          path: /var/log
+          type: DirectoryOrCreate
+{{- end }}

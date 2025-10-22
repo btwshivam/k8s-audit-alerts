@@ -1,0 +1,134 @@
+{{- if and .Values.alerts.enabled (eq .Values.logBackend.backend "opensearch") .Values.logBackend.opensearch.enabled .Values.opensearchExporter.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opensearch-audit-exporter
+  namespace: {{ .Values.alerts.namespace }}
+  labels:
+    app: opensearch-audit-exporter
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.opensearchExporter.replicas }}
+  selector:
+    matchLabels:
+      app: opensearch-audit-exporter
+  template:
+    metadata:
+      labels:
+        app: opensearch-audit-exporter
+        {{- include "k8s-audit-alerts.labels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9206"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: opensearch-audit-exporter
+      containers:
+      - name: exporter
+        image: "{{ .Values.opensearchExporter.image.repository }}:{{ .Values.opensearchExporter.image.tag }}"
+        imagePullPolicy: {{ .Values.opensearchExporter.image.pullPolicy }}
+        ports:
+        - name: metrics
+          containerPort: 9206
+          protocol: TCP
+        env:
+        - name: OPENSEARCH_URI
+          value: "https://{{ .Values.logBackend.opensearch.host }}:{{ .Values.logBackend.opensearch.port }}"
+        - name: OPENSEARCH_USERNAME
+          value: "{{ .Values.logBackend.opensearch.username }}"
+        - name: OPENSEARCH_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.logBackend.opensearch.passwordSecretName }}
+              key: {{ .Values.logBackend.opensearch.passwordSecretKey }}
+        - name: OPENSEARCH_SSL_VERIFY
+          value: "false"
+        - name: OPENSEARCH_TIMEOUT
+          value: "30s"
+        # Query configuration for manual changes
+        - name: QUERY_1_NAME
+          value: "manual_changes"
+        - name: QUERY_1_QUERY
+          value: 'is_manual_change:true AND is_critical_resource:true'
+        - name: QUERY_1_INDEX
+          value: "{{ .Values.logBackend.opensearch.index }}-*"
+        - name: QUERY_1_INTERVAL
+          value: "30s"
+        # Query configuration for service changes
+        - name: QUERY_2_NAME
+          value: "service_changes"
+        - name: QUERY_2_QUERY
+          value: 'verb:(update OR patch) AND resource_kind:services AND is_manual_change:true'
+        - name: QUERY_2_INDEX
+          value: "{{ .Values.logBackend.opensearch.index }}-*"
+        - name: QUERY_2_INTERVAL
+          value: "30s"
+        # Query configuration for deletions
+        - name: QUERY_3_NAME
+          value: "critical_deletions"
+        - name: QUERY_3_QUERY
+          value: 'verb:delete AND is_critical_resource:true AND is_manual_change:true'
+        - name: QUERY_3_INDEX
+          value: "{{ .Values.logBackend.opensearch.index }}-*"
+        - name: QUERY_3_INTERVAL
+          value: "30s"
+        # Query configuration for RBAC changes
+        - name: QUERY_4_NAME
+          value: "rbac_changes"
+        - name: QUERY_4_QUERY
+          value: 'resource_kind:(roles OR rolebindings OR clusterroles OR clusterrolebindings) AND is_manual_change:true'
+        - name: QUERY_4_INDEX
+          value: "{{ .Values.logBackend.opensearch.index }}-*"
+        - name: QUERY_4_INTERVAL
+          value: "30s"
+        # Query configuration for secret changes
+        - name: QUERY_5_NAME
+          value: "secret_changes"
+        - name: QUERY_5_QUERY
+          value: 'resource_kind:secrets AND is_manual_change:true AND NOT resource_name:*-token-*'
+        - name: QUERY_5_INDEX
+          value: "{{ .Values.logBackend.opensearch.index }}-*"
+        - name: QUERY_5_INTERVAL
+          value: "30s"
+        resources:
+          {{- toYaml .Values.opensearchExporter.resources | nindent 10 }}
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: metrics
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: metrics
+          initialDelaySeconds: 10
+          periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opensearch-audit-exporter
+  namespace: {{ .Values.alerts.namespace }}
+  labels:
+    app: opensearch-audit-exporter
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+  - name: metrics
+    port: 9206
+    targetPort: metrics
+    protocol: TCP
+  selector:
+    app: opensearch-audit-exporter
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: opensearch-audit-exporter
+  namespace: {{ .Values.alerts.namespace }}
+  labels:
+    app: opensearch-audit-exporter
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+{{- end }}

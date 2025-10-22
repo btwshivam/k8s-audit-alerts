@@ -1,0 +1,117 @@
+networkpolicies: false
+
+auditPolicy:
+  enabled: true
+  logMaxAge: 30
+  logMaxBackup: 10
+  logMaxSize: 100
+
+logBackend:
+  # Options: loki, opensearch
+  backend: "loki"
+
+  loki:
+    enabled: true
+    url: "http://loki-stack.logging.svc.cluster.local:3100/loki/api/v1/push"
+    externalLabels:
+      cluster: "{{ .Values.global.clusterName | default \"unknown\" }}"
+      source: "k8s-audit"
+  
+  # OpenSearch Configuration (for Kilroy)
+  opensearch:
+    enabled: false
+    host: "opensearch-cluster-master.logging.svc.cluster.local"
+    port: 9200
+    index: "k8s-audit"
+    username: "admin"
+    # Password should be provided via sealed-secret
+    passwordSecretName: "opensearch-audit-credentials"
+    passwordSecretKey: "password"
+
+# OpenSearch Exporter (for Prometheus alerting with OpenSearch backend)
+opensearchExporter:
+  enabled: true
+  image:
+    repository: justwatchcom/elasticsearch_exporter
+    tag: "1.5.0"
+    pullPolicy: IfNotPresent
+  
+  replicas: 1
+  
+  resources:
+    limits:
+      memory: 256Mi
+      cpu: 200m
+    requests:
+      memory: 128Mi
+      cpu: 50m
+  
+  # Scrape configuration
+  scrapeInterval: 30s
+  scrapeTimeout: 10s
+  
+  # Query time range for OpenSearch queries (e.g., "5m", "10m", "1h")
+  # This controls how far back to search in OpenSearch logs
+  queryTimeRange: "5m"
+
+# Alert Configuration
+alerts:
+  enabled: true
+  # Namespace where PrometheusRule will be created
+  namespace: "monitoring"
+  
+  # Alert thresholds
+  thresholds:
+    # Alert if more than N manual changes detected in 5 minutes
+    manualChangesRate: 5
+    # Alert if any critical resource is manually modified
+    criticalResourceAlert: true
+  
+  criticalResources:
+    - Services
+    - Deployments
+    - StatefulSets
+    - DaemonSets
+    - ConfigMaps
+    - Secrets
+    - Ingresses
+    - PersistentVolumeClaims
+  
+  excludedNamespaces:
+    - kube-system
+    - kube-public
+    - kube-node-lease
+  
+  excludedUsers:
+    - system:serviceaccount:kube-system:*
+    - system:node:*
+    - system:kube-scheduler
+    - system:kube-controller-manager
+
+fluentBit:
+  enabled: true
+  image:
+    repository: fluent/fluent-bit
+    tag: 3.2.0
+    pullPolicy: IfNotPresent
+  
+  resources:
+    limits:
+      memory: 256Mi
+      cpu: 200m
+    requests:
+      memory: 128Mi
+      cpu: 50m
+  
+  auditLogPath: "/var/log/kubernetes/audit"
+  auditLogFile: "audit.log"
+
+# ServiceMonitor for Prometheus metrics
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+
+# Global configuration
+global:
+  clusterName: ""

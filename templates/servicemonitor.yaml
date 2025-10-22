@@ -1,0 +1,19 @@
+{{- if and .Values.fluentBit.enabled .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: k8s-audit-fluent-bit
+  namespace: kube-system
+  labels:
+    app: k8s-audit-fluent-bit
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: k8s-audit-fluent-bit
+  endpoints:
+    - port: http
+      interval: {{ .Values.serviceMonitor.interval }}
+      scrapeTimeout: {{ .Values.serviceMonitor.scrapeTimeout }}
+      path: /api/v1/metrics/prometheus
+{{- end }}

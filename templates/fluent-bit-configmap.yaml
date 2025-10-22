@@ -1,0 +1,139 @@
+{{- if .Values.fluentBit.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8s-audit-fluent-bit-config
+  namespace: kube-system
+  labels:
+    app: k8s-audit-fluent-bit
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+data:
+  fluent-bit.conf: |
+    [SERVICE]
+        Daemon Off
+        Flush 1
+        Log_Level info
+        Parsers_File parsers.conf
+        HTTP_Server On
+        HTTP_Listen 0.0.0.0
+        HTTP_Port 2020
+        Health_Check On
+
+    [INPUT]
+        Name              tail
+        Path              {{ .Values.fluentBit.auditLogPath }}/{{ .Values.fluentBit.auditLogFile }}
+        Parser            json
+        Tag               kube.audit
+        Refresh_Interval  5
+        Mem_Buf_Limit     50MB
+        Skip_Long_Lines   On
+        DB                /var/log/flb_kube_audit.db
+
+    [FILTER]
+        Name    lua
+        Match   kube.audit
+        script  /fluent-bit/scripts/audit-enrichment.lua
+        call    enrich_audit_log
+
+    {{- if eq .Values.logBackend.backend "loki" }}
+    {{- if .Values.logBackend.loki.enabled }}
+    [OUTPUT]
+        Name                grafana-loki
+        Match               kube.audit
+        Url                 {{ .Values.logBackend.loki.url }}
+        Labels              job=k8s-audit-logs, cluster={{ .Values.global.clusterName | default "unknown" }}, source=apiserver
+        LineFormat          json
+        LogLevel            info
+        AutoKubernetesLabels off
+    {{- end }}
+    {{- end }}
+
+    {{- if eq .Values.logBackend.backend "opensearch" }}
+    {{- if .Values.logBackend.opensearch.enabled }}
+    [OUTPUT]
+        Name                opensearch
+        Match               kube.audit
+        Host                {{ .Values.logBackend.opensearch.host }}
+        Port                {{ .Values.logBackend.opensearch.port }}
+        Index               {{ .Values.logBackend.opensearch.index }}
+        Type                _doc
+        HTTP_User           {{ .Values.logBackend.opensearch.username }}
+        HTTP_Passwd         ${OPENSEARCH_PASSWORD}
+        tls                 On
+        tls.verify          Off
+        Suppress_Type_Name  On
+        Logstash_Format     On
+        Logstash_Prefix     {{ .Values.logBackend.opensearch.index }}
+        Retry_Limit         False
+    {{- end }}
+    {{- end }}
+
+  parsers.conf: |
+    [PARSER]
+        Name        json
+        Format      json
+        Time_Key    timestamp
+        Time_Format %Y-%m-%dT%H:%M:%S.%LZ
+        Time_Keep   On
+
+  audit-enrichment.lua: |
+    function enrich_audit_log(tag, timestamp, record)
+        -- Extract key information for easier alerting
+        local enriched = record
+        
+        -- Add a severity field based on verb and resource
+        if record.verb == "delete" then
+            enriched.severity = "high"
+        elseif record.verb == "update" or record.verb == "patch" then
+            enriched.severity = "medium"
+        elseif record.verb == "create" then
+            enriched.severity = "low"
+        end
+        
+        -- Extract resource information
+        if record.objectRef then
+            enriched.resource_name = record.objectRef.name
+            enriched.resource_namespace = record.objectRef.namespace
+            enriched.resource_kind = record.objectRef.resource
+            enriched.resource_apiVersion = record.objectRef.apiVersion
+        end
+        
+        -- Extract user information
+        if record.user then
+            enriched.username = record.user.username
+            enriched.user_groups = table.concat(record.user.groups or {}, ",")
+        end
+        
+        -- Add flag for manual changes (not from ArgoCD or system)
+        local is_manual = true
+        if record.user and record.user.username then
+            local username = record.user.username
+            if string.match(username, "system:") or 
+               string.match(username, "argocd") or
+               string.match(username, "controller") then
+                is_manual = false
+            end
+        end
+        enriched.is_manual_change = is_manual
+        
+        -- Add flag for critical resources
+        local critical_resources = {
+            ["services"] = true,
+            ["deployments"] = true,
+            ["statefulsets"] = true,
+            ["daemonsets"] = true,
+            ["configmaps"] = true,
+            ["secrets"] = true,
+            ["ingresses"] = true,
+            ["persistentvolumeclaims"] = true
+        }
+        
+        if enriched.resource_kind and critical_resources[string.lower(enriched.resource_kind)] then
+            enriched.is_critical_resource = true
+        else
+            enriched.is_critical_resource = false
+        end
+        
+        return 1, timestamp, enriched
+    end
+{{- end }}

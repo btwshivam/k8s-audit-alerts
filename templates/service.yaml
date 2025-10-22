@@ -1,0 +1,19 @@
+{{- if .Values.fluentBit.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8s-audit-fluent-bit
+  namespace: kube-system
+  labels:
+    app: k8s-audit-fluent-bit
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 2020
+      targetPort: http
+      protocol: TCP
+  selector:
+    app: k8s-audit-fluent-bit
+{{- end }}

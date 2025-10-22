@@ -1,0 +1,9 @@
+apiVersion: v2
+name: k8s-audit-alerts
+version: 1.0.0
+description: Kubernetes Audit Logging configuration for detecting manual resource changes
+keywords:
+  - audit
+  - security
+  - logging
+  - detection

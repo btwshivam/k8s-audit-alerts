@@ -1,0 +1,19 @@
+{{- if and .Values.alerts.enabled (eq .Values.logBackend.backend "opensearch") .Values.logBackend.opensearch.enabled .Values.opensearchExporter.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: opensearch-audit-exporter
+  namespace: {{ .Values.alerts.namespace }}
+  labels:
+    app: opensearch-audit-exporter
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: opensearch-audit-exporter
+  endpoints:
+  - port: metrics
+    interval: {{ .Values.opensearchExporter.scrapeInterval }}
+    scrapeTimeout: {{ .Values.opensearchExporter.scrapeTimeout }}
+    path: /metrics
+{{- end }}

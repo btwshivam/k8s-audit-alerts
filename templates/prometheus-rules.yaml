@@ -1,0 +1,258 @@
+{{- if .Values.alerts.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: k8s-audit-alerts
+  namespace: {{ .Values.alerts.namespace }}
+  labels:
+    app: k8s-audit-alerts
+    {{- include "k8s-audit-alerts.labels" . | nindent 4 }}
+    prometheus: kube-prometheus
+spec:
+  groups:
+  - name: kubernetes-audit-alerts
+    interval: 30s
+    rules:
+    # Alert on manual changes to critical resources
+    - alert: ManualKubernetesResourceChange
+      {{- if eq .Values.logBackend.backend "loki" }}
+      # Loki backend: Use LogQL
+      expr: |
+        sum(rate({job="k8s-audit-logs"} 
+          | json 
+          | verb=~"create|update|patch|delete" 
+          | user_username!~"system:.*|.*serviceaccount.*|argocd.*" 
+          | is_manual_change="true" 
+          | is_critical_resource="true" [5m])) by (resource_kind, resource_namespace, username, verb) > 0
+      {{- else if eq .Values.logBackend.backend "opensearch" }}
+      # OpenSearch backend: Use exporter metrics
+      expr: |
+        opensearch_query_hits{query="manual_changes"} > 0
+      {{- end }}
+      for: 1m
+      labels:
+        severity: warning
+        component: kubernetes-audit
+      annotations:
+        summary: "Manual change detected to critical Kubernetes resource"
+        description: |
+          A manual change was detected to a critical Kubernetes resource.
+          {{- if eq .Values.logBackend.backend "loki" }}
+          
+          Resource: {{`{{ $labels.resource_kind }}`}}
+          Namespace: {{`{{ $labels.resource_namespace }}`}}
+          Action: {{`{{ $labels.verb }}`}}
+          User: {{`{{ $labels.username }}`}}
+          {{- else }}
+          
+          Query hits: {{`{{ $value | humanize }}`}} events detected
+          
+          Check OpenSearch Dashboards for details:
+          Index: {{ .Values.logBackend.opensearch.index }}-*
+          Query: is_manual_change:true AND is_critical_resource:true
+          {{- end }}
+          
+          This resource should be managed via GitOps (ArgoCD). Please investigate.
+    
+    # Alert on high rate of manual changes
+    - alert: HighRateOfManualChanges
+      {{- if eq .Values.logBackend.backend "loki" }}
+      # Loki backend: Use LogQL
+      expr: |
+        sum(rate({job="k8s-audit-logs"} 
+          | json 
+          | verb=~"create|update|patch|delete" 
+          | is_manual_change="true" [5m])) > {{ .Values.alerts.thresholds.manualChangesRate }}
+      {{- else if eq .Values.logBackend.backend "opensearch" }}
+      # OpenSearch backend: Use exporter metrics
+      expr: |
+        rate(opensearch_query_hits{query="manual_changes"}[5m]) > {{ .Values.alerts.thresholds.manualChangesRate }}
+      {{- end }}
+      for: 5m
+      labels:
+        severity: warning
+        component: kubernetes-audit
+      annotations:
+        summary: "High rate of manual Kubernetes changes detected"
+        description: |
+          More than {{ .Values.alerts.thresholds.manualChangesRate }} manual changes per second detected over the last 5 minutes.
+          
+          Current rate: {{`{{ $value | humanize }}`}} changes/sec
+          
+          This could indicate someone is making changes outside of GitOps, or an automated tool is improperly configured.
+    
+        # Alert on Service changes (specifically for Traefik externalTrafficPolicy)
+    - alert: ServiceManuallyModified
+      {{- if eq .Values.logBackend.backend "loki" }}
+      # Loki backend: Use LogQL
+      expr: |
+        sum(rate({job="k8s-audit-logs"} 
+          | json 
+          | verb=~"update|patch" 
+          | resource_kind="services"
+          | is_manual_change="true" [5m])) by (resource_name, resource_namespace, username) > 0
+      {{- else if eq .Values.logBackend.backend "opensearch" }}
+      # OpenSearch backend: Use exporter metrics
+      expr: |
+        opensearch_query_hits{query="service_changes"} > 0
+      {{- end }}
+      for: 1m
+      labels:
+        severity: critical
+        component: kubernetes-audit
+      annotations:
+        summary: "Kubernetes Service manually modified"
+        description: |
+          A Kubernetes Service was manually modified outside of GitOps.
+          {{- if eq .Values.logBackend.backend "loki" }}
+          
+          Service: {{`{{ $labels.resource_name }}`}}
+          Namespace: {{`{{ $labels.resource_namespace }}`}}
+          User: {{`{{ $labels.username }}`}}
+          {{- else }}
+          
+          Query hits: {{`{{ $value | humanize }}`}} events detected
+          
+          Check OpenSearch Dashboards for details:
+          Index: {{ .Values.logBackend.opensearch.index }}-*
+          Query: verb:(update OR patch) AND resource_kind:services AND is_manual_change:true
+          {{- end }}
+          
+          This is especially critical for Services like Traefik ingress-controller where changes to externalTrafficPolicy can be reverted by reconciliation.
+    
+    # Alert on deletion of critical resources
+    - alert: CriticalResourceDeleted
+      {{- if eq .Values.logBackend.backend "loki" }}
+      # Loki backend: Use LogQL
+      expr: |
+        sum(rate({job="k8s-audit-logs"} 
+          | json 
+          | verb="delete" 
+          | is_critical_resource="true" 
+          | is_manual_change="true" [5m])) by (resource_kind, resource_name, resource_namespace, username) > 0
+      {{- else if eq .Values.logBackend.backend "opensearch" }}
+      # OpenSearch backend: Use exporter metrics
+      expr: |
+        opensearch_query_hits{query="critical_deletions"} > 0
+      {{- end }}
+      for: 1m
+      labels:
+        severity: critical
+        component: kubernetes-audit
+      annotations:
+        summary: "Critical Kubernetes resource manually deleted"
+        description: |
+          A critical Kubernetes resource was manually deleted.
+          {{- if eq .Values.logBackend.backend "loki" }}
+          
+          Resource: {{`{{ $labels.resource_kind }}`}}/{{`{{ $labels.resource_name }}`}}
+          Namespace: {{`{{ $labels.resource_namespace }}`}}
+          Deleted by: {{`{{ $labels.username }}`}}
+          {{- else }}
+          
+          Query hits: {{`{{ $value | humanize }}`}} deletion events detected
+          
+          Check OpenSearch Dashboards for details:
+          Index: {{ .Values.logBackend.opensearch.index }}-*
+          Query: verb:delete AND is_critical_resource:true AND is_manual_change:true
+          {{- end }}
+          
+          IMMEDIATE ACTION REQUIRED: Verify if this deletion was intentional.
+    
+    # Alert on RBAC changes
+    - alert: RBACManuallyModified
+      {{- if eq .Values.logBackend.backend "loki" }}
+      # Loki backend: Use LogQL
+      expr: |
+        sum(rate({job="k8s-audit-logs"} 
+          | json 
+          | verb=~"create|update|patch|delete" 
+          | resource_kind=~"roles|rolebindings|clusterroles|clusterrolebindings"
+          | is_manual_change="true" [5m])) by (resource_kind, resource_name, username) > 0
+      {{- else if eq .Values.logBackend.backend "opensearch" }}
+      # OpenSearch backend: Use exporter metrics
+      expr: |
+        opensearch_query_hits{query="rbac_changes"} > 0
+      {{- end }}
+      for: 1m
+      labels:
+        severity: critical
+        component: kubernetes-audit
+        type: security
+      annotations:
+        summary: "RBAC resource manually modified"
+        description: |
+          A RBAC resource was manually modified, which could be a security risk.
+          {{- if eq .Values.logBackend.backend "loki" }}
+          
+          Resource: {{`{{ $labels.resource_kind }}`}}/{{`{{ $labels.resource_name }}`}}
+          Modified by: {{`{{ $labels.username }}`}}
+          {{- else }}
+          
+          Query hits: {{`{{ $value | humanize }}`}} RBAC modification events detected
+          
+          Check OpenSearch Dashboards for details:
+          Index: {{ .Values.logBackend.opensearch.index }}-*
+          Query: resource_kind:(roles OR rolebindings OR clusterroles OR clusterrolebindings) AND is_manual_change:true
+          {{- end }}
+          
+          SECURITY ALERT: RBAC changes should always go through GitOps for audit trail.
+    
+    # Alert on Secret changes
+    - alert: SecretManuallyModified
+      {{- if eq .Values.logBackend.backend "loki" }}
+      # Loki backend: Use LogQL
+      expr: |
+        sum(rate({job="k8s-audit-logs"} 
+          | json 
+          | verb=~"create|update|patch|delete" 
+          | resource_kind="secrets"
+          | resource_name!~".*-token-.*"
+          | is_manual_change="true" [5m])) by (resource_name, resource_namespace, username) > 0
+      {{- else if eq .Values.logBackend.backend "opensearch" }}
+      # OpenSearch backend: Use exporter metrics
+      expr: |
+        opensearch_query_hits{query="secret_changes"} > 0
+      {{- end }}
+      for: 1m
+      labels:
+        severity: high
+        component: kubernetes-audit
+        type: security
+      annotations:
+        summary: "Secret manually modified"
+        description: |
+          A Secret was manually modified outside of sealed-secrets.
+          {{- if eq .Values.logBackend.backend "loki" }}
+          
+          Secret: {{`{{ $labels.resource_name }}`}}
+          Namespace: {{`{{ $labels.resource_namespace }}`}}
+          Modified by: {{`{{ $labels.username }}`}}
+          {{- else }}
+          
+          Query hits: {{`{{ $value | humanize }}`}} secret modification events detected
+          
+          Check OpenSearch Dashboards for details:
+          Index: {{ .Values.logBackend.opensearch.index }}-*
+          Query: resource_kind:secrets AND is_manual_change:true AND NOT resource_name:*-token-*
+          {{- end }}
+          
+          SECURITY ALERT: Secrets should be managed via sealed-secrets only.
+    
+    # Alert when audit log shipper is down
+    - alert: AuditLogShipperDown
+      expr: |
+        up{job="k8s-audit-fluent-bit"} == 0
+      for: 5m
+      labels:
+        severity: critical
+        component: kubernetes-audit
+      annotations:
+        summary: "Kubernetes audit log shipper is down"
+        description: |
+          The audit log shipper (Fluent Bit) is not running on one or more control plane nodes.
+          
+          Instance: {{`{{ $labels.instance }}`}}
+          
+          CRITICAL: Audit logs are not being shipped. Manual changes will not be detected.
+{{- end }}
